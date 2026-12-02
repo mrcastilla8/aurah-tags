@@ -50,7 +50,9 @@ En Windows también puedes usar `py -3 crear_credenciales.py`. Escribe **una con
 
 ## Inicio local (opcional)
 
-En tu computadora sigue disponible el funcionamiento anterior: ejecuta `iniciar_windows.bat` o `iniciar_mac_linux.sh`. Por defecto `AURA_MODE=local` escucha **únicamente en 127.0.0.1**, sin contraseña y sin publicar el puerto. Si detecta que el proceso se ejecuta dentro de Render con modo local, se niega a iniciar.
+En Windows, ejecuta `iniciar_windows.bat`. El iniciador crea `.venv` e instala las dependencias de `requirements.txt`; si no encuentra Python, intenta instalar Python 3.12 para el usuario mediante `winget`. Se requiere conexión a internet la primera vez. Si `winget` no está disponible o la instalación automática falla, instala Python 3.12 o superior desde [python.org](https://www.python.org/downloads/) y vuelve a ejecutar el iniciador.
+
+En macOS/Linux, ejecuta `iniciar_mac_linux.sh` (requiere Python 3.10 o superior). Por defecto `AURA_MODE=local` escucha **únicamente en 127.0.0.1**, sin contraseña y sin publicar el puerto. Si detecta que el proceso se ejecuta dentro de Render con modo local, se niega a iniciar.
 
 No uses `AURA_MODE=local` en un servidor expuesto a internet.
 

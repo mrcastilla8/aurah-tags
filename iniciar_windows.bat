@@ -3,16 +3,45 @@ chcp 65001 >nul
 cd /d "%~dp0"
 echo.
 echo  AURA ETIQUETAS - Inicio local
- echo.
+echo.
 where py >nul 2>&1
 if %errorlevel%==0 (
     set "PYTHON=py -3"
 ) else (
-    set "PYTHON=python"
+    where python >nul 2>&1
+    if %errorlevel%==0 (
+        set "PYTHON=python"
+    ) else (
+        echo Python no esta instalado. Se intentara instalar Python 3.12 con winget...
+        where winget >nul 2>&1
+        if errorlevel 1 (
+            echo.
+            echo No se encontro winget. Instala Python 3.12 o superior desde https://www.python.org/downloads/
+            echo Luego vuelve a ejecutar este archivo.
+            pause
+            exit /b 1
+        )
+        winget install --id Python.Python.3.12 --exact --scope user --accept-package-agreements --accept-source-agreements
+        if errorlevel 1 (
+            echo.
+            echo No se pudo instalar Python automaticamente.
+            echo Instala Python 3.12 o superior desde https://www.python.org/downloads/ y vuelve a ejecutar este archivo.
+            pause
+            exit /b 1
+        )
+        set "PYTHON=%LocalAppData%\Programs\Python\Python312\python.exe"
+        if not exist "%LocalAppData%\Programs\Python\Python312\python.exe" (
+            echo.
+            echo Python se instalo, pero no se encontro en la ruta esperada.
+            echo Cierra esta ventana, abre una nueva y vuelve a ejecutar iniciar_windows.bat.
+            pause
+            exit /b 1
+        )
+    )
 )
 %PYTHON% --version >nul 2>&1
 if errorlevel 1 (
-  echo Necesitas instalar Python 3.10 o superior desde python.org.
+  echo Se requiere Python 3.10 o superior. Instala o repara Python y vuelve a ejecutar este archivo.
   pause
   exit /b 1
 )
