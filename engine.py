@@ -638,10 +638,10 @@ def artwork_png(products: list[dict], cfg: Sheet, page: int, extra_blank: int = 
         for t in centered_layout(x,y,product,cfg):
             font=get_font(t['point'],dpi,t['bold'])
             # Centrado por tinta real para evitar desplazamientos por métricas de fuentes.
-            bbox=draw.textbbox((0,0),t['text'],font=font,features=['-kern'])
+            bbox=draw.textbbox((0,0),t['text'],font=font)
             width,height=bbox[2]-bbox[0],bbox[3]-bbox[1]
             pos=(t['x']*px-(bbox[0]+bbox[2])/2,t['y']*px-(bbox[1]+bbox[3])/2)
-            draw.text(pos,t['text'],font=font,fill=t['color'],features=['-kern'])
+            draw.text(pos,t['text'],font=font,fill=t['color'])
     bio=BytesIO()
     metadata = PngImagePlugin.PngInfo()
     metadata.add_text("Software", "AURA Etiquetas")

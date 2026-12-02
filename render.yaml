@@ -1,13 +1,15 @@
 services:
   - type: web
-    name: aura-etiquetas-privado
+    name: aurah-tags
     runtime: docker
     plan: free
+    region: oregon
+    repo: https://github.com/mrcastilla8/aurah-tags
+    branch: master
+    autoDeploy: true
     healthCheckPath: /health
     envVars:
       - key: AURA_MODE
         value: render
-      - key: AURA_PASSWORD_HASH
-        sync: false
-      - key: AURA_SESSION_SECRET
-        generateValue: true
+      - key: AURA_AUTH_ENABLED
+        value: "false"

@@ -1,5 +1,6 @@
 """Prueba visual con Chromium usando rutas aisladas para entornos sin localhost."""
 import json
+import tempfile
 import sys
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -12,11 +13,11 @@ from engine import preview_info, build_export
 def main():
     import base64
     from playwright.sync_api import sync_playwright
-    html=(ROOT/'static'/'index.html').read_text().replace('<link rel="stylesheet" href="/style.css" />','').replace('<script defer src="/app.js"></script>','')
-    css=(ROOT/'static'/'style.css').read_text()
-    js=(ROOT/'static'/'app.js').read_text()
+    html=(ROOT/'static'/'index.html').read_text(encoding='utf-8').replace('<link rel="stylesheet" href="/style.css" />','').replace('<script defer src="/app.js"></script>','')
+    css=(ROOT/'static'/'style.css').read_text(encoding='utf-8')
+    js=(ROOT/'static'/'app.js').read_text(encoding='utf-8')
     with sync_playwright() as p:
-        browser=p.chromium.launch(headless=True,executable_path='/usr/bin/chromium',args=['--no-sandbox','--no-proxy-server'])
+        browser=p.chromium.launch(headless=True,args=['--no-sandbox','--no-proxy-server'])
         page=browser.new_page(viewport={'width':1440,'height':960},device_scale_factor=1,accept_downloads=True)
         errors=[]
         page.on('pageerror',lambda error:errors.append(str(error)))
@@ -47,7 +48,7 @@ def main():
         page.add_script_tag(content=js)
         page.evaluate('init()')
         print('Browser: UI loaded',flush=True)
-        page.screenshot(path='/mnt/data/AURA_v1_5_interfaz_vacia.png',full_page=True)
+        page.screenshot(path=str(Path(tempfile.gettempdir())/'AURA_v1_5_interfaz_vacia.png'),full_page=True)
         print('Browser: screenshot done',flush=True)
         page.locator('#demoBtn').click()
         page.wait_for_function("document.querySelector('#totalLabels').textContent === '23'")
@@ -91,7 +92,7 @@ def main():
         page.wait_for_function("document.querySelector('#nameFitWarning').classList.contains('hidden')")
         assert page.locator('#paperStage svg').count()==1
         print('Browser: label alias updated',flush=True)
-        page.screenshot(path='/mnt/data/AURA_v1_5_interfaz_segura.png',full_page=True)
+        page.screenshot(path=str(Path(tempfile.gettempdir())/'AURA_v1_5_interfaz_segura.png'),full_page=True)
         # La validación rechaza contenido inadecuado antes de dejar exportar.
         page.locator('#productRows input[data-field=labelName]').first.fill('Pulsera Ajustable de Acero Inoxidable Plateada')
         page.locator('#productRows input[data-field=labelName]').first.dispatch_event('change')

@@ -1,8 +1,4 @@
-"""AURA Etiquetas: servidor privado de un solo usuario, sin base de datos.
-
-En Render: AURA_MODE=render y credenciales en variables de entorno.
-En local: AURA_MODE=local explícito, accesible solo por 127.0.0.1.
-"""
+"""AURA Etiquetas: servidor de un solo usuario, sin base de datos."""
 from __future__ import annotations
 
 from collections import defaultdict, deque
@@ -38,6 +34,7 @@ SESSIONS = {}  # sha256(token) -> {expires, csrf}; reiniciar servidor cierra ses
 ATTEMPTS = defaultdict(deque)
 SECURITY_LOCK = Lock()
 EXPORT_LOCK = BoundedSemaphore(value=1)
+ANONYMOUS_CSRF = secrets.token_urlsafe(32)
 
 
 def load_config():
@@ -46,16 +43,22 @@ def load_config():
         raise RuntimeError('AURA_MODE debe ser local o render.')
     if mode == 'local' and os.getenv('RENDER', '').lower() == 'true':
         raise RuntimeError('En Render debes usar AURA_MODE=render. Se bloqueó el inicio inseguro.')
+    auth_value = os.environ.get('AURA_AUTH_ENABLED', 'false').strip().lower()
+    if auth_value not in ('true', 'false'):
+        raise RuntimeError('AURA_AUTH_ENABLED debe ser true o false.')
+    auth_enabled = auth_value == 'true'
     password_hash = os.environ.get('AURA_PASSWORD_HASH', '')
     session_secret = os.environ.get('AURA_SESSION_SECRET', '')
-    if mode == 'render':
+    if auth_enabled:
+        if mode != 'render':
+            raise RuntimeError('AURA_AUTH_ENABLED=true solo se admite en AURA_MODE=render.')
         if not password_hash.startswith('pbkdf2_sha256$'):
             raise RuntimeError('Falta AURA_PASSWORD_HASH: genera tus claves con crear_credenciales.py.')
         if len(session_secret) < 40:
             raise RuntimeError('Falta AURA_SESSION_SECRET de al menos 40 caracteres.')
         if not verify_hash_format(password_hash):
             raise RuntimeError('AURA_PASSWORD_HASH es inválido.')
-    return {'mode': mode, 'protected': mode == 'render', 'hash': password_hash}
+    return {'mode': mode, 'auth_enabled': auth_enabled, 'protected': auth_enabled, 'hash': password_hash}
 
 
 def verify_hash_format(stored: str) -> bool:
@@ -166,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _session(self):
         if not self.config['protected']:
-            return {'csrf': 'local'}
+            return {'csrf': ANONYMOUS_CSRF}
         return session_from_token(self._cookies().get(cookie_name(self.config)))
 
     def _reply(self, body: bytes, mime: str, code=200, filename=None, cookies=(), retry=None):
@@ -237,7 +240,7 @@ class Handler(BaseHTTPRequestHandler):
             from urllib.parse import urlsplit as split
             parsed = split(origin)
             return (parsed.netloc == self.headers.get('Host', '')
-                    and parsed.scheme == ('https' if self.config['protected'] else 'http'))
+                    and parsed.scheme == ('https' if self.config['mode'] == 'render' else 'http'))
         except ValueError:
             return False
 
@@ -272,6 +275,8 @@ class Handler(BaseHTTPRequestHandler):
         content = (STATIC / routes[path]).read_bytes()
         if path in ('/', '/index.html'):
             content = content.replace(b'%%AURA_CSRF%%', session['csrf'].encode('ascii'))
+            if not self.config['auth_enabled']:
+                content = content.replace(b'<button class="btn btn-quiet" id="logoutBtn" type="button">Cerrar sesi\xc3\xb3n</button>', b'')
         mime = mimetypes.guess_type(routes[path])[0] or 'application/octet-stream'
         if mime.startswith('text/') or mime == 'application/javascript':
             mime += '; charset=utf-8'
@@ -313,7 +318,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self._origin_ok():
             return self._json({'error': 'Origen no permitido.'}, 403)
         csrf = self.headers.get('X-CSRF-Token', '')
-        if self.config['protected'] and not compare_digest(csrf, session['csrf']):
+        if self.config['mode'] == 'render' and not compare_digest(csrf, session['csrf']):
             return self._json({'error': 'Token de seguridad no válido. Recarga la página.'}, 403)
         if path == '/logout':
             raw_token = self._cookies().get(cookie_name(self.config), '')
@@ -340,7 +345,7 @@ class Handler(BaseHTTPRequestHandler):
             if path == '/api/preview':
                 return self._json(preview_info(payload))
             kind = path.rsplit('/', 1)[-1]
-            if self.config['protected']:
+            if self.config['mode'] == 'render':
                 cfg = sheet_config(payload.get('settings', {}))
                 products = normalize_products(payload.get('products', []))
                 if page_count(products, cfg, blank_labels_count(payload.get('settings', {}))) > MAX_RENDER_EXPORT_PAGES:
@@ -365,7 +370,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     config = load_config()  # sin credenciales, Render no inicia: fallo seguro
-    if config['protected']:
+    if config['mode'] == 'render':
         port = int(os.environ.get('PORT', '10000'))
         bind = '0.0.0.0'
     else:
@@ -374,9 +379,9 @@ def main():
     server = ThreadingHTTPServer((bind, port), Handler)
     server.aura_config = config
     address = (f'https://{os.getenv("RENDER_EXTERNAL_HOSTNAME", "TU-SERVICIO.onrender.com")}'
-               if config['protected'] else f'http://127.0.0.1:{server.server_port}')
-    print(f'\nAURA Etiquetas · {"Render (privado)" if config["protected"] else "local"}\n{address}', flush=True)
-    if not config['protected']:
+               if config['mode'] == 'render' else f'http://127.0.0.1:{server.server_port}')
+    print(f'\nAURA Etiquetas · {"Render" if config["mode"] == "render" else "local"}\n{address}', flush=True)
+    if config['mode'] == 'local':
         Timer(0.7, lambda: webbrowser.open(address)).start()
     try:
         server.serve_forever()

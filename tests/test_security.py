@@ -19,8 +19,9 @@ class AccessTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.password = 'ClaveSegura!98765'
-        cls.original = {k: os.environ.get(k) for k in ('AURA_MODE', 'AURA_PASSWORD_HASH', 'AURA_SESSION_SECRET', 'RENDER')}
+        cls.original = {k: os.environ.get(k) for k in ('AURA_MODE', 'AURA_AUTH_ENABLED', 'AURA_PASSWORD_HASH', 'AURA_SESSION_SECRET', 'RENDER')}
         os.environ['AURA_MODE'] = 'render'
+        os.environ['AURA_AUTH_ENABLED'] = 'true'
         os.environ['AURA_PASSWORD_HASH'] = make_hash(cls.password)
         os.environ['AURA_SESSION_SECRET'] = 'x' * 48
         os.environ['RENDER'] = 'true'
@@ -145,6 +146,60 @@ class AccessTests(unittest.TestCase):
         code, _, _ = self.query('POST', '/api/preview', b'{}', {
             'Cookie': cookie, 'X-CSRF-Token': csrf, 'Origin':'https://malicioso.example'})
         self.assertEqual(code, 403)
+
+    def test_render_without_auth_keeps_origin_csrf_and_resource_limits(self):
+        previous = self.server.aura_config
+        os.environ['AURA_AUTH_ENABLED'] = 'false'
+        os.environ.pop('AURA_PASSWORD_HASH', None)
+        os.environ.pop('AURA_SESSION_SECRET', None)
+        try:
+            self.server.aura_config = load_config()
+            code, _, page = self.query('GET', '/')
+            self.assertEqual(code, 200)
+            self.assertNotIn(b'id="logoutBtn"', page)
+            self.assertEqual(self.query('GET', '/api/session')[0], 200)
+            self.assertEqual(self.query('GET', '/app.js')[0], 200)
+            self.assertEqual(self.query('GET', '/style.css')[0], 200)
+            csrf = re.search(rb'name="aura-csrf" content="([^"]+)"', page).group(1).decode()
+            headers = {'X-CSRF-Token': csrf, 'Content-Type': 'application/json',
+                       'Origin': f'https://127.0.0.1:{self.port}'}
+            self.assertEqual(self.query('POST', '/api/preview', b'{}', {**headers, 'Origin':'https://attacker.example'})[0], 403)
+            example = (ROOT / 'ejemplos/productos_ejemplo.csv').read_bytes()
+            self.assertEqual(self.query('POST', '/api/import?filename=joyas.csv', example,
+                {'X-CSRF-Token':csrf, 'Origin':headers['Origin']})[0], 200)
+            payload = {'products':[{'code':'AU-01','name':'Aretes','price':30,'copies':1}],
+                       'settings':{'format':'A4','dpi':150}}
+            data = __import__('json').dumps(payload).encode()
+            self.assertEqual(self.query('POST', '/api/preview', data, headers)[0], 200)
+            for kind in ('png', 'svg', 'artwork-svg', 'zip'):
+                status, _, content = self.query('POST', '/api/export/'+kind, data, headers)
+                self.assertEqual(status, 200, kind)
+                self.assertTrue(content)
+            too_many = {'products':[{'code':'AU-01','name':'Aretes','price':30,'copies':500}],
+                        'settings':{'format':'A4','dpi':150}}
+            status, _, body = self.query('POST','/api/export/svg',__import__('json').dumps(too_many).encode(),headers)
+            self.assertEqual(status, 400)
+            self.assertIn(b'12 pliegos', body)
+        finally:
+            self.server.aura_config = previous
+            os.environ['AURA_AUTH_ENABLED'] = 'true'
+            os.environ['AURA_PASSWORD_HASH'] = make_hash(self.password)
+            os.environ['AURA_SESSION_SECRET'] = 'x' * 48
+
+    def test_auth_configuration_requires_credentials_only_when_enabled(self):
+        os.environ['AURA_AUTH_ENABLED'] = 'false'
+        os.environ.pop('AURA_PASSWORD_HASH', None)
+        os.environ.pop('AURA_SESSION_SECRET', None)
+        self.assertFalse(load_config()['auth_enabled'])
+        os.environ['AURA_AUTH_ENABLED'] = 'true'
+        with self.assertRaises(RuntimeError):
+            load_config()
+        os.environ['AURA_PASSWORD_HASH'] = make_hash(self.password)
+        with self.assertRaises(RuntimeError):
+            load_config()
+        os.environ['AURA_SESSION_SECRET'] = 'x' * 48
+        self.assertTrue(load_config()['auth_enabled'])
+        os.environ['AURA_PASSWORD_HASH'] = make_hash(self.password)
 
     def test_rate_limit(self):
         with __import__('app').SECURITY_LOCK:
