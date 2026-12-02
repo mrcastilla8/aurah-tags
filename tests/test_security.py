@@ -200,6 +200,11 @@ class AccessTests(unittest.TestCase):
         os.environ['AURA_SESSION_SECRET'] = 'x' * 48
         self.assertTrue(load_config()['auth_enabled'])
         os.environ['AURA_PASSWORD_HASH'] = make_hash(self.password)
+        os.environ['AURA_MODE'] = 'local'
+        os.environ['RENDER'] = 'false'
+        self.assertTrue(load_config()['auth_enabled'])
+        os.environ['AURA_MODE'] = 'render'
+        os.environ['RENDER'] = 'true'
 
     def test_rate_limit(self):
         with __import__('app').SECURITY_LOCK:

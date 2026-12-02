@@ -50,15 +50,13 @@ def load_config():
     password_hash = os.environ.get('AURA_PASSWORD_HASH', '')
     session_secret = os.environ.get('AURA_SESSION_SECRET', '')
     if auth_enabled:
-        if mode != 'render':
-            raise RuntimeError('AURA_AUTH_ENABLED=true solo se admite en AURA_MODE=render.')
         if not password_hash.startswith('pbkdf2_sha256$'):
             raise RuntimeError('Falta AURA_PASSWORD_HASH: genera tus claves con crear_credenciales.py.')
         if len(session_secret) < 40:
             raise RuntimeError('Falta AURA_SESSION_SECRET de al menos 40 caracteres.')
         if not verify_hash_format(password_hash):
             raise RuntimeError('AURA_PASSWORD_HASH es inválido.')
-    return {'mode': mode, 'auth_enabled': auth_enabled, 'protected': auth_enabled, 'hash': password_hash}
+    return {'mode': mode, 'auth_enabled': auth_enabled, 'hash': password_hash}
 
 
 def verify_hash_format(stored: str) -> bool:
@@ -85,17 +83,17 @@ def verify_password(password: str, stored: str) -> bool:
 
 
 def cookie_name(config):
-    return '__Host-aura_session' if config['protected'] else 'aura_session_local'
+    return '__Host-aura_session' if config['mode'] == 'render' else 'aura_session_local'
 
 
 def login_cookie_name(config):
-    return '__Host-aura_login_csrf' if config['protected'] else 'aura_login_csrf_local'
+    return '__Host-aura_login_csrf' if config['mode'] == 'render' else 'aura_login_csrf_local'
 
 
 def cookie_header(name, value, config, max_age=SESSION_SECONDS):
     # __Host- exige Secure, Path=/, sin Domain; el HTTPS lo termina Render.
     flags = '; Path=/; HttpOnly; SameSite=Strict'
-    if config['protected']:
+    if config['mode'] == 'render':
         flags += '; Secure'
     return f'{name}={value}; Max-Age={max_age}{flags}'
 
@@ -168,7 +166,7 @@ class Handler(BaseHTTPRequestHandler):
             return {}
 
     def _session(self):
-        if not self.config['protected']:
+        if not self.config['auth_enabled']:
             return {'csrf': ANONYMOUS_CSRF}
         return session_from_token(self._cookies().get(cookie_name(self.config)))
 
@@ -187,7 +185,7 @@ class Handler(BaseHTTPRequestHandler):
             "img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self'; "
             "object-src 'none'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
         ))
-        if self.config['protected']:
+        if self.config['mode'] == 'render':
             self.send_header('Strict-Transport-Security', 'max-age=31536000')
         for item in cookies:
             self.send_header('Set-Cookie', item)
@@ -215,7 +213,7 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
 
     def _login_page(self, error='', status=200):
-        if not self.config['protected']:
+        if not self.config['auth_enabled']:
             return self._redirect('/')
         csrf = secrets.token_urlsafe(24)
         page = (STATIC / 'login.html').read_text(encoding='utf-8')
@@ -285,7 +283,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         path = urlsplit(self.path).path
         if path == '/login':
-            if not self.config['protected']:
+            if not self.config['auth_enabled']:
                 return self._redirect('/')
             # No intentamos verificar contraseñas una vez agotado el límite.
             client_ip = self.client_address[0]
@@ -326,7 +324,7 @@ class Handler(BaseHTTPRequestHandler):
                 with SECURITY_LOCK:
                     SESSIONS.pop(session_key(raw_token), None)
             cookies = [cookie_header(cookie_name(self.config), '', self.config, 0)]
-            return self._redirect('/login' if self.config['protected'] else '/', cookies)
+            return self._redirect('/login' if self.config['auth_enabled'] else '/', cookies)
 
         allowed = ('/api/import', '/api/preview', '/api/export/png', '/api/export/artwork-svg', '/api/export/svg', '/api/export/zip')
         if path not in allowed:
