@@ -225,23 +225,25 @@ def sheet_config(raw: dict[str, Any]) -> Sheet:
     safe_margin = num(raw.get("safeMargin"), 2.0)
     if not 50 <= w <= 1000 or not 50 <= h <= 1000:
         raise ValueError("La hoja debe medir entre 50 y 1000 mm por lado.")
-    if not 35 <= lw <= 250 or not 8 <= lh <= 60 or lw/lh < 3.2:
-        raise ValueError("La etiqueta debe medir entre 35–250 mm de ancho y 8–60 mm de alto, con proporción alargada.")
+    if not 35 <= lw <= 250:
+        raise ValueError("El ancho de la etiqueta debe estar entre 35 y 250 mm.")
+    if not 8 <= lh <= 60:
+        raise ValueError("El alto de la etiqueta debe estar entre 8 y 60 mm.")
     if not 0 <= margin <= 40 or gx < 0 or gy < 0 or gx > 30 or gy > 30:
-        raise ValueError("Los márgenes y separaciones deben ser positivos y razonables.")
+        raise ValueError("Márgenes incompatibles: el margen exterior debe estar entre 0 y 40 mm y las separaciones entre 0 y 30 mm.")
     if any(not 3 <= f <= 25 for f in fonts):
         raise ValueError("Las tipografías deben medir entre 3 y 25 puntos.")
     if not 1.5 <= safe_margin <= 4:
-        raise ValueError("El margen de seguridad debe ser de 1,5 a 4 mm; por defecto 2 mm.")
+        raise ValueError("El margen interior de seguridad debe estar entre 1,5 y 4 mm; por defecto 2 mm.")
     if 2 * safe_margin >= lh:
-        raise ValueError("Margen de seguridad demasiado grande para la altura de la etiqueta.")
+        raise ValueError("Márgenes incompatibles: el margen interior de seguridad (×2) supera el alto de la etiqueta.")
     if dpi not in (150, 300, 600):
         raise ValueError("Selecciona 150, 300 o 600 DPI.")
     usable_w, usable_h = w - 2*margin, h - 2*margin
     cols = math.floor((usable_w + gx + 1e-6)/(lw + gx))
     rows = math.floor((usable_h + gy + 1e-6)/(lh + gy))
     if cols <= 0 or rows <= 0:
-        raise ValueError("No cabe ninguna etiqueta: reduce tamaño, márgenes o separaciones.")
+        raise ValueError("No cabe ninguna etiqueta en la hoja: reduce el tamaño de etiqueta, márgenes o separaciones.")
     block_w = cols*lw + (cols-1)*gx
     return Sheet(w, h, lw, lh, margin, gx, gy, cols, rows, (w-block_w)/2, *fonts, bool(raw.get("borderPrint", True)), dpi, safe_margin)
 
@@ -320,11 +322,21 @@ def label_position(cfg: Sheet, slot: int) -> tuple[float, float]:
     return cfg.start_x + col*(cfg.label_width+cfg.gap_x), cfg.margin + row*(cfg.label_height+cfg.gap_y)
 
 
+def label_geometry(w: float, h: float) -> tuple[float, float, float, float, float, float]:
+    """Parámetros geométricos (r, sa, ns, ne, sb, d) validados contra autointersecciones."""
+    if w <= 0 or h <= 0:
+        raise ValueError("Geometría físicamente imposible: las dimensiones de la etiqueta deben ser positivas.")
+    r = min(h * 0.23, 3.4)
+    sa, ns, ne, sb = 0.355 * w, 0.405 * w, 0.595 * w, 0.645 * w
+    d = 0.24 * h
+    if not (0 < r < sa < ns < ne < sb < w - r < w) or not (0 < d < h / 2) or not (0 < r < h / 2):
+        raise ValueError("Geometría físicamente imposible: el contorno de la etiqueta se autointersectaría con estas dimensiones.")
+    return r, sa, ns, ne, sb, d
+
+
 def label_path(x: float, y: float, w: float, h: float) -> str:
     """Curva cerrada para el troquel; todas las coordenadas absolutas en mm."""
-    r = min(h*.23, 3.4)
-    sa, ns, ne, sb = .355*w, .405*w, .595*w, .645*w
-    d = .24*h
+    r, sa, ns, ne, sb, d = label_geometry(w, h)
     f = lambda a: f"{a:.4f}".rstrip("0").rstrip(".") if a != 0 else "0"
     xy = lambda a, b: f"{f(x+a)} {f(y+b)}"
     return (f"M {xy(r,0)} L {xy(sa,0)} L {xy(ns,d)} "
@@ -337,9 +349,7 @@ def label_path(x: float, y: float, w: float, h: float) -> str:
 
 
 def label_points(x: float, y: float, w: float, h: float, steps=16) -> list[tuple[float, float]]:
-    r = min(h*.23, 3.4)
-    sa, ns, ne, sb = .355*w, .405*w, .595*w, .645*w
-    d = .24*h
+    r, sa, ns, ne, sb, d = label_geometry(w, h)
     ps = [(r,0),(sa,0),(ns,d),(ne,d),(sb,0),(w-r,0)]
     def quad(start, ctrl, end):
         for i in range(1, steps+1):
@@ -421,13 +431,15 @@ def safety_boxes(cfg: Sheet):
     """Rectángulos contenidos en los dos lóbulos, excluyendo la garganta central.
     El margen se aplica también a las esquinas redondeadas (radio incluido).
     """
-    w,h,s = cfg.label_width,cfg.label_height,cfg.safe_margin
-    radius = min(h*.23,3.4)
-    left=(radius+s,s,.355*w-s,h-s)
-    right=(.645*w+s,s,w-radius-s,h-s)
-    if min(left[2]-left[0],right[2]-right[0]) < 5:
-        raise ValueError("La zona de texto es demasiado estrecha: aumenta el ancho o reduce el margen interior.")
-    return left,right
+    w, h, s = cfg.label_width, cfg.label_height, cfg.safe_margin
+    radius, sa, _, _, sb, _ = label_geometry(w, h)
+    left = (radius + s, s, sa - s, h - s)
+    right = (sb + s, s, w - radius - s, h - s)
+    if left[3] - left[1] <= 0:
+        raise ValueError("Márgenes incompatibles: el margen interior de seguridad supera el alto de la etiqueta.")
+    if min(left[2] - left[0], right[2] - right[0]) < 5:
+        raise ValueError("Geometría incompatible: la zona segura es demasiado estrecha para alojar texto (mínimo 5 mm). Aumenta el ancho de etiqueta o reduce el margen interior.")
+    return left, right
 
 
 def fitting_line(value: str, max_mm: float, max_pt: float, min_pt: float, bold: bool) -> float | None:
@@ -470,51 +482,100 @@ def centered_layout(x: float, y: float, product: dict, cfg: Sheet):
     """Elementos tipográficos y cotas de tinta verificadas EN MM antes de exportar.
     SVG usa las curvas del TTF, por eso no depende de fuentes de la imprenta.
     """
-    left,right=safety_boxes(cfg)
-    p=product['price']
-    price=format_price(p)
-    code=product['code'].strip()
-    name=product.get('labelName') or product['name']
+    left, right = safety_boxes(cfg)
+    p = product['price']
+    price = format_price(p)
+    code = product['code'].strip()
+    name = product.get('labelName') or product['name']
     if not name.strip():
         raise ValueError('El nombre está vacío; escribe un nombre para la etiqueta.')
     if not code:
         raise ValueError('El código está vacío; completa el código antes de exportar.')
-    pricept=fitting_line(price,left[2]-left[0],cfg.font_price,5.0,True)
-    codept=fitting_line(code,right[2]-right[0],cfg.font_code,5.0,False)
-    if pricept is None: raise ValueError('El precio no cabe en el espacio seguro. Aumenta ancho de etiqueta o usa un precio más corto.')
-    if codept is None: raise ValueError('El código no cabe de forma legible. Utiliza un código más corto.')
-    lines,namept=fitting_name(name,right[2]-right[0],cfg.font_name,5.0)
-    # Para etiquetas compactas con 2 líneas usar centros verticales seguros
-    ylow,yhigh=left[1],left[3]
-    height=yhigh-ylow
-    # Centros (se verifican contra las cotas de tinta reales)
-    price_center=(ylow+yhigh)/2
-    if len(lines)==1:
-        offsets=[.31,.73]  # nombre y código
-    else:
-        offsets=[.17,.48,.83]  # nombre línea 1, 2, código
-    design=[]
-    def place(value,cx,cy,pt,bold,color,box,field):
-        if not value:return
-        iw,ih=ink_size_mm(value,pt,bold)
-        x0,y0,x1,y1=box
-        if cx-iw/2 < x0-.001 or cx+iw/2 > x1+.001 or cy-ih/2 < y0-.001 or cy+ih/2>y1+.001:
+    pricept = fitting_line(price, left[2] - left[0], cfg.font_price, 5.0, True)
+    codept = fitting_line(code, right[2] - right[0], cfg.font_code, 5.0, False)
+    if pricept is None:
+        raise ValueError('El precio supera el ancho de la zona segura. Aumenta el ancho de etiqueta o usa un precio más corto.')
+    if codept is None:
+        raise ValueError('El código supera el ancho de la zona segura. Utiliza un código más corto o aumenta el ancho de etiqueta.')
+    lines, namept = fitting_name(name, right[2] - right[0], cfg.font_name, 5.0)
+    ylow, yhigh = left[1], left[3]
+    height = yhigh - ylow
+    price_center = (ylow + yhigh) / 2
+
+    def build_entry(value, cx, cy, pt, bold, color, box, field):
+        iw, ih = ink_size_mm(value, pt, bold)
+        x0, y0, x1, y1 = box
+        if cx - iw / 2 < x0 - .001 or cx + iw / 2 > x1 + .001 or cy - ih / 2 < y0 - .001 or cy + ih / 2 > y1 + .001:
             raise ValueError(f'El {field} invadiría el margen de seguridad. Abrevia el contenido o aumenta la etiqueta.')
-        design.append({'text':value,'x':x+cx,'y':y+cy,'point':pt,'bold':bold,'color':color,
-                       'bounds':(x+cx-iw/2,y+cy-ih/2,x+cx+iw/2,y+cy+ih/2),'field':field})
-    place(price,(left[0]+left[2])/2,price_center,pricept,True,'#24201b',left,'precio')
-    cx=(right[0]+right[2])/2
-    if len(lines)==1:
-        place(lines[0],cx,ylow+offsets[0]*height,namept,True,'#24201b',right,'nombre')
-        place(code,cx,ylow+offsets[1]*height,codept,False,'#575149',right,'código')
-    else:
-        for line,offset in zip(lines, offsets[:2]):
-            place(line,cx,ylow+offset*height,namept,True,'#24201b',right,'nombre')
-        place(code,cx,ylow+offsets[2]*height,codept,False,'#575149',right,'código')
-    for a,b in zip(design,design[1:]):
-        if a['field']=='precio' or b['field']=='precio':continue
-        if a['bounds'][3]+.18 > b['bounds'][1]:
-            raise ValueError('Nombre y código quedan demasiado juntos. Usa un nombre más corto o aumenta la altura.')
+        return {
+            'text': value, 'x': x + cx, 'y': y + cy, 'point': pt, 'bold': bold, 'color': color,
+            'bounds': (x + cx - iw / 2, y + cy - ih / 2, x + cx + iw / 2, y + cy + ih / 2), 'field': field,
+        }
+
+    def layout_right(candidate_lines, candidate_namept):
+        cx = (right[0] + right[2]) / 2
+        entries_spec = [(line, candidate_namept, True, '#24201b', 'nombre') for line in candidate_lines]
+        entries_spec.append((code, codept, False, '#575149', 'código'))
+
+        # Para alturas clásicas (~12 mm) conservar las proporciones históricas si caben sin solaparse.
+        if 7.5 <= height <= 12.0:
+            offsets = [.31, .73] if len(candidate_lines) == 1 else [.17, .48, .83]
+            try:
+                classic = [
+                    build_entry(val, cx, ylow + off * height, pt, bold, col, right, fld)
+                    for (val, pt, bold, col, fld), off in zip(entries_spec, offsets)
+                ]
+                if all(a['bounds'][3] + .18 <= b['bounds'][1] for a, b in zip(classic, classic[1:])):
+                    return classic
+            except ValueError:
+                pass
+
+        # Para etiquetas altas (ej. 50x25) o compactas (ej. 35x8), apilar centrado usando alturas reales de tinta.
+        ink_heights = [ink_size_mm(val, pt, bold)[1] for val, pt, bold, _, _ in entries_spec]
+        n_gaps = len(entries_spec) - 1
+        min_gap = 0.20
+        if len(candidate_lines) == 1:
+            gaps = [min(max(0.30, 0.14 * height), 2.8)]
+        else:
+            gaps = [min(max(0.25, 0.08 * height), 1.6), min(max(0.30, 0.14 * height), 2.8)]
+
+        total_ink = sum(ink_heights)
+        total_gaps = sum(gaps)
+        if total_ink + total_gaps > height:
+            available_for_gaps = height - total_ink
+            if available_for_gaps < n_gaps * min_gap - 0.001:
+                raise ValueError('El contenido supera la altura de la zona segura. Usa un nombre más corto, reduce la tipografía o aumenta el alto de etiqueta.')
+            scale = available_for_gaps / total_gaps if total_gaps > 0 else 0
+            gaps = [max(min_gap, g * scale) for g in gaps]
+            total_gaps = sum(gaps)
+
+        top_y = ylow + (height - (total_ink + total_gaps)) / 2
+        stacked = []
+        for idx, (val, pt, bold, col, fld) in enumerate(entries_spec):
+            ih = ink_heights[idx]
+            cy = top_y + ih / 2
+            stacked.append(build_entry(val, cx, cy, pt, bold, col, right, fld))
+            if idx < n_gaps:
+                top_y += ih + gaps[idx]
+        for a, b in zip(stacked, stacked[1:]):
+            if a['bounds'][3] + .18 > b['bounds'][1]:
+                raise ValueError('Nombre y código quedan demasiado juntos. Usa un nombre más corto o aumenta la altura.')
+        return stacked
+
+    design = [build_entry(price, (left[0] + left[2]) / 2, price_center, pricept, True, '#24201b', left, 'precio')]
+    try:
+        right_entries = layout_right(lines, namept)
+    except ValueError:
+        if len(lines) == 2:
+            whole = ' '.join(lines)
+            one_pt = fitting_line(whole, right[2] - right[0], cfg.font_name, 5.0, True)
+            if one_pt is not None:
+                right_entries = layout_right([whole], one_pt)
+            else:
+                raise
+        else:
+            raise
+    design.extend(right_entries)
     return design
 
 
@@ -639,7 +700,6 @@ def artwork_png(products: list[dict], cfg: Sheet, page: int, extra_blank: int = 
             font=get_font(t['point'],dpi,t['bold'])
             # Centrado por tinta real para evitar desplazamientos por métricas de fuentes.
             bbox=draw.textbbox((0,0),t['text'],font=font)
-            width,height=bbox[2]-bbox[0],bbox[3]-bbox[1]
             pos=(t['x']*px-(bbox[0]+bbox[2])/2,t['y']*px-(bbox[1]+bbox[3])/2)
             draw.text(pos,t['text'],font=font,fill=t['color'])
     bio=BytesIO()
@@ -743,7 +803,11 @@ def preview_info(payload:dict)->dict:
                f'<rect width="{cfg.width}" height="{cfg.height}" fill="white"/>']
         for slot,p in items_on_page(products,cfg,page,extra_blank):
             x,y=label_position(cfg,slot)
-            parts.append(f'<path d="{label_path(x,y,cfg.label_width,cfg.label_height)}" fill="none" stroke="#d67d5e" stroke-width=".1"/>')
+            if cfg.border_print:
+                parts.append(f'<path d="{label_path(x,y,cfg.label_width,cfg.label_height)}" fill="none" stroke="#d67d5e" stroke-width=".1" stroke-dasharray=".8 .5"/>')
+                left,right=safety_boxes(cfg)
+                for box in (left,right):
+                    parts.append(f'<rect x="{x+box[0]:.4f}" y="{y+box[1]:.4f}" width="{box[2]-box[0]:.4f}" height="{box[3]-box[1]:.4f}" fill="none" stroke="#84a8a1" stroke-dasharray=".5 .5" stroke-width=".08"/>')
             if p is not None and (p['code'],p['name'],p.get('labelName',''),str(p['price'])) not in failed:
                 for t in centered_layout(x,y,p,cfg): parts.append(glyph_outline(t))
         return '\n'.join(parts+['</svg>'])
