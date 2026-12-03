@@ -9,7 +9,7 @@ from PIL import Image
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 from engine import (sheet_config, normalize_products, preview_info, page_count, items_on_page,
-                    label_position,label_path,build_export,read_table,parse_money, cutting_svg,
+                    label_position,label_path,label_points,build_export,read_table,parse_money, cutting_svg,
                     artwork_svg, centered_layout, safety_boxes, validate_print, text_shape,
                     total_copies, blank_labels_count, ink_size_mm)
 
@@ -199,5 +199,174 @@ class LabelsTest(unittest.TestCase):
     def test_no_export_without_labels(self):
         with self.assertRaisesRegex(ValueError,'No hay etiquetas'):
             build_export({'settings':{},'products':[]},'svg')
+
+    @staticmethod
+    def _segments_intersect(p1, p2, p3, p4):
+        def ccw(a, b, c):
+            return (c[1] - a[1]) * (b[0] - a[0]) - (b[1] - a[1]) * (c[0] - a[0])
+        d1 = ccw(p3, p4, p1)
+        d2 = ccw(p3, p4, p2)
+        d3 = ccw(p1, p2, p3)
+        d4 = ccw(p1, p2, p4)
+        return ((d1 > 1e-9 and d2 < -1e-9) or (d1 < -1e-9 and d2 > 1e-9)) and (
+            (d3 > 1e-9 and d4 < -1e-9) or (d3 < -1e-9 and d4 > 1e-9)
+        )
+
+    @staticmethod
+    def _point_in_poly(pt, poly):
+        x, y = pt
+        inside = False
+        for (x1, y1), (x2, y2) in zip(poly, poly[1:]):
+            if ((y1 > y) != (y2 > y)) and (x < (x2 - x1) * (y - y1) / (y2 - y1) + x1):
+                inside = not inside
+        return inside
+
+    def test_dimension_matrix_acceptance_and_rejection(self):
+        # 68x12 conserva comportamiento anterior
+        c_classic = sheet_config({'labelWidth': 68, 'labelHeight': 12})
+        self.assertEqual((c_classic.cols, c_classic.rows, c_classic.capacity), (2, 20, 40))
+
+        # 50x25 en A4 vertical (margen 8, gap 2) -> exactamente 30 etiquetas por hoja
+        c_50_25 = sheet_config({'format': 'A4', 'orientation': 'portrait', 'labelWidth': 50, 'labelHeight': 25, 'margin': 8, 'gapX': 2, 'gapY': 2})
+        self.assertEqual((c_50_25.cols, c_50_25.rows, c_50_25.capacity), (3, 10, 30))
+
+        # 50x15, 35x8, 100x30, 250x60 aceptadas
+        c_50_15 = sheet_config({'labelWidth': 50, 'labelHeight': 15})
+        self.assertGreater(c_50_15.capacity, 0)
+        c_35_8 = sheet_config({'labelWidth': 35, 'labelHeight': 8, 'safeMargin': 2})
+        self.assertGreater(c_35_8.capacity, 0)
+        c_100_30 = sheet_config({'labelWidth': 100, 'labelHeight': 30})
+        self.assertGreater(c_100_30.capacity, 0)
+        c_250_60 = sheet_config({'format': 'A3', 'orientation': 'landscape', 'labelWidth': 250, 'labelHeight': 60})
+        self.assertGreater(c_250_60.capacity, 0)
+
+        # Rechazos por fuera de rango
+        with self.assertRaisesRegex(ValueError, 'ancho'):
+            sheet_config({'labelWidth': 34, 'labelHeight': 25})
+        with self.assertRaisesRegex(ValueError, 'alto'):
+            sheet_config({'labelWidth': 50, 'labelHeight': 61})
+
+    def test_geometry_non_self_intersecting_and_inside_sheet_and_safety_boxes(self):
+        configs = [
+            sheet_config({'labelWidth': 68, 'labelHeight': 12}),
+            sheet_config({'labelWidth': 50, 'labelHeight': 25}),
+            sheet_config({'labelWidth': 50, 'labelHeight': 15}),
+            sheet_config({'labelWidth': 35, 'labelHeight': 8, 'safeMargin': 2}),
+            sheet_config({'labelWidth': 100, 'labelHeight': 30}),
+            sheet_config({'format': 'A3', 'orientation': 'landscape', 'labelWidth': 250, 'labelHeight': 60}),
+        ]
+        for cfg in configs:
+            pts = label_points(0, 0, cfg.label_width, cfg.label_height, steps=16)
+            self.assertEqual(pts[0], pts[-1])
+            edges = list(zip(pts, pts[1:]))
+            for i, (a, b) in enumerate(edges):
+                for j in range(i + 2, len(edges)):
+                    if i == 0 and j == len(edges) - 1:
+                        continue
+                    self.assertFalse(self._segments_intersect(a, b, edges[j][0], edges[j][1]),
+                                     f'Autointersección en {cfg.label_width}x{cfg.label_height}')
+
+            # Ningún contorno excede los límites de la hoja
+            for slot in range(cfg.capacity):
+                lx, ly = label_position(cfg, slot)
+                for px, py in label_points(lx, ly, cfg.label_width, cfg.label_height, steps=8):
+                    self.assertGreaterEqual(px, cfg.margin - 1e-6)
+                    self.assertGreaterEqual(py, cfg.margin - 1e-6)
+                    self.assertLessEqual(px, cfg.width - cfg.margin + 1e-6)
+                    self.assertLessEqual(py, cfg.height - cfg.margin + 1e-6)
+
+            # Las cajas de seguridad permanecen estrictamente dentro del troquel
+            left, right = safety_boxes(cfg)
+            for box in (left, right):
+                x0, y0, x1, y1 = box
+                self.assertLess(x0, x1)
+                self.assertLess(y0, y1)
+                for corner in ((x0, y0), (x1, y0), (x1, y1), (x0, y1)):
+                    self.assertTrue(self._point_in_poly(corner, pts),
+                                    f'Esquina {corner} fuera de contorno en {cfg.label_width}x{cfg.label_height}')
+
+    def test_50x25_full_workflow_svg_png_multipage_and_layouts(self):
+        products = [
+            {'code': 'AU-001', 'name': 'Collar', 'price': 35, 'copies': 32},  # 1 línea
+            {'code': 'AU-002', 'name': 'Aretes Perla', 'price': 1450.50, 'copies': 33},  # 2 líneas + precio largo
+        ]
+        settings = {
+            'format': 'A4', 'orientation': 'portrait',
+            'labelWidth': 50, 'labelHeight': 25,
+            'margin': 8, 'gapX': 2, 'gapY': 2,
+            'dpi': 300, 'cutColor': '#123456',
+            'artworkFormat': 'svg', 'blankLabels': 5,
+        }
+        info = preview_info({'settings': settings, 'products': products})
+        self.assertTrue(info['validForExport'])
+        self.assertEqual(info['capacity'], 30)
+        self.assertEqual(info['copies'], 70)
+        self.assertEqual(info['pages'], 3)
+
+        # Verificar layout de 1 y 2 líneas en 50x25 dentro de cajas seguras y sin solapamientos
+        cfg = sheet_config(settings)
+        left, right = safety_boxes(cfg)
+        for p in normalize_products(products):
+            items = centered_layout(0, 0, p, cfg)
+            right_items = [it for it in items if it['field'] != 'precio']
+            for it in items:
+                box = left if it['field'] == 'precio' else right
+                self.assertGreaterEqual(it['bounds'][0], box[0] - 0.001)
+                self.assertGreaterEqual(it['bounds'][1], box[1] - 0.001)
+                self.assertLessEqual(it['bounds'][2], box[2] + 0.001)
+                self.assertLessEqual(it['bounds'][3], box[3] + 0.001)
+                self.assertGreaterEqual(it['point'], 5.0)
+            for a, b in zip(right_items, right_items[1:]):
+                self.assertLessEqual(a['bounds'][3] + 0.18, b['bounds'][1])
+
+        # Exportar ZIP multipágina y verificar SVG impresión + troquel
+        zip_bytes, _, _ = build_export({'settings': settings, 'products': products}, 'zip')
+        with zipfile.ZipFile(io.BytesIO(zip_bytes)) as z:
+            self.assertEqual(len([n for n in z.namelist() if n.endswith('_troquel.svg')]), 3)
+            self.assertEqual(len([n for n in z.namelist() if n.endswith('_impresion.svg')]), 3)
+            cut_p3 = ET.fromstring(z.read('AURA_pliego_03_troquel.svg'))
+            self.assertEqual(len(cut_p3.findall('.//s:path', NS)), 10)  # 5 productos + 5 vacías
+            self.assertEqual(cut_p3.find('.//s:g[@id="LINEAS_DE_CORTE"]', NS).attrib['stroke'], '#123456')
+            art_p1 = ET.fromstring(z.read('AURA_pliego_01_impresion.svg'))
+            self.assertEqual(art_p1.attrib['viewBox'], cut_p3.attrib['viewBox'])
+            self.assertEqual(len(art_p1.findall('.//s:text', NS)), 0)
+
+        # Exportar PNG a 300 DPI en 50x25 (1 pliego)
+        png_settings = dict(settings, blankLabels=0)
+        png_bytes, png_name, _ = build_export({'settings': png_settings, 'products': [{'code': 'AU-001', 'name': 'Collar', 'price': 35, 'copies': 10}]}, 'png')
+        self.assertTrue(png_name.endswith('.png'))
+        img = Image.open(io.BytesIO(png_bytes))
+        self.assertEqual(img.size, (round(210 * 300 / 25.4), round(297 * 300 / 25.4)))
+        self.assertAlmostEqual(img.info['dpi'][0], 300, delta=0.1)
+
+    def test_edge_cases_margins_blank_and_long_text_on_50x25(self):
+        # 50x25 acepta configuración aunque un producto tenga nombre demasiado largo
+        long_prod = {'code': 'COD-999', 'name': 'Collar Extralargo Artesanal de Plata Esterlina y Cuarzo Rosa', 'price': 99.9, 'copies': 1}
+        info = preview_info({'settings': {'labelWidth': 50, 'labelHeight': 25}, 'products': [long_prod]})
+        self.assertEqual(info['capacity'], 30)
+        self.assertFalse(info['validForExport'])
+        self.assertEqual(info['validationErrors'][0]['code'], 'COD-999')
+        with self.assertRaisesRegex(ValueError, 'COD-999'):
+            build_export({'settings': {'labelWidth': 50, 'labelHeight': 25}, 'products': [long_prod]}, 'artwork-svg')
+
+        # Márgenes interiores mínimo (1.5) y máximo (4.0) válidos en geometría y contenido cuando hay ancho suficiente
+        cfg_min = sheet_config({'labelWidth': 50, 'labelHeight': 25, 'safeMargin': 1.5})
+        items_min = centered_layout(0, 0, normalize_products([{'code': 'A1', 'name': 'Anillo', 'price': 10, 'copies': 1}])[0], cfg_min)
+        self.assertEqual(len(items_min), 3)
+        cfg_max = sheet_config({'labelWidth': 100, 'labelHeight': 30, 'safeMargin': 4.0})
+        items_max = centered_layout(0, 0, normalize_products([{'code': 'A1', 'name': 'Anillo', 'price': 10, 'copies': 1}])[0], cfg_max)
+        self.assertEqual(len(items_max), 3)
+
+        # Etiquetas vacías en 50x25 (sin texto en arte, con troqueles en corte)
+        art, _, _ = build_export({'settings': {'labelWidth': 50, 'labelHeight': 25, 'blankLabels': 6}, 'products': []}, 'artwork-svg')
+        cut, _, _ = build_export({'settings': {'labelWidth': 50, 'labelHeight': 25, 'blankLabels': 6}, 'products': []}, 'svg')
+        self.assertFalse(ET.fromstring(art).find('.//s:g[@id="ARTE_PARA_IMPRIMIR"]', NS).findall('.//s:path', NS))
+        self.assertEqual(len(ET.fromstring(cut).findall('.//s:path', NS)), 6)
+
+        # 35x8 con margen 2mm permite contenido compacto en 1 línea
+        c35 = sheet_config({'labelWidth': 35, 'labelHeight': 8, 'safeMargin': 2})
+        p35 = normalize_products([{'code': 'A1', 'name': 'Aro', 'price': 9, 'copies': 1}])[0]
+        items35 = centered_layout(0, 0, p35, c35)
+        self.assertEqual(len(items35), 3)
 
 if __name__=='__main__':unittest.main()

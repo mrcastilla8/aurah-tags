@@ -190,6 +190,7 @@ async function refreshPreview(){
     $('previewError').classList.remove('hidden');
     $('paperStage').innerHTML='';
     $('totalSheets').textContent='—';$('capacity').textContent='—';
+    document.querySelectorAll('#exportBundle,#exportBundleTop,#exportArtwork,#exportSvg').forEach(b=>b.disabled=true);
   }
 }
 async function download(kind){
@@ -276,11 +277,17 @@ function init(){
     if(!state.history)return;
     state.products=state.history;state.history=null;updateList();schedulePreview();toast('Último cambio deshecho.');
   });
-  FIELDS.forEach(k=>$(k).addEventListener('change',()=>{
-    if(k==='format')$('customDimensions').classList.toggle('hidden',$('format').value!=='PERSONALIZADO');
-    if(k==='artworkFormat')updateExportLabels();
-    else {state.page=0;schedulePreview();}
-  }));
+  FIELDS.forEach(k=>{
+    const el=$(k);
+    el.addEventListener('change',()=>{
+      if(k==='format')$('customDimensions').classList.toggle('hidden',$('format').value!=='PERSONALIZADO');
+      if(k==='artworkFormat')updateExportLabels();
+      else {state.page=0;schedulePreview();}
+    });
+    if(el.type==='number'){
+      el.addEventListener('input',()=>{state.page=0;schedulePreview();});
+    }
+  });
   $('prevPage').addEventListener('click',()=>{if(state.page>0){state.page--;schedulePreview()}});
   $('nextPage').addEventListener('click',()=>{if(state.info&&state.page<state.info.pages-1){state.page++;schedulePreview()}});
   $('exportBundle').addEventListener('click',()=>download('zip'));
